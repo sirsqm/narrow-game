@@ -121,6 +121,10 @@ export function drawCar(ctx: CanvasRenderingContext2D, car: Car, time: number) {
   ctx.save();
   // Contact shadow, offset to imply height.
   ctx.translate(cx, cy);
+  if ((car.condition ?? 100) < 45) {
+    ctx.fillStyle="rgba(125,130,140,.65)";
+    for(let i=0;i<5;i++){const t=(performance.now()/40+i*10)%50;ctx.beginPath();ctx.arc(Math.sin(t*.15)*5,-t,3+t*.15,0,Math.PI*2);ctx.fill()}
+  }
   ctx.fillStyle = 'rgba(0,0,0,0.28)';
   ctx.beginPath();
   ctx.ellipse(3, 5, w * 0.55, h * 0.6, 0, 0, Math.PI * 2);

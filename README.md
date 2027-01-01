@@ -1,6 +1,6 @@
 # Narrow Arrow: The Game
 
-A top-down 2D browser game set in a Discord meme community. Explore ten zones,
+A top-down 2D browser game set in a Discord meme community. Explore the city,
 talk to the locals, collect the update fragments, and uncover the mystery of
 `arrow_ghost`.
 
@@ -22,7 +22,7 @@ keys — it runs entirely in the browser.
 ## Quick start
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
@@ -40,7 +40,9 @@ npm run preview
 | Key | Action |
 | --- | --- |
 | `W` `A` `S` `D` / arrow keys | Move |
-| `E` | Interact, advance dialogue, or attack |
+| `P` | Open the phone outdoors, including while driving |
+| `W/S` and `A/D` | Accelerate or reverse and steer in a car |
+| `E` | Enter or exit a parked car, interact, advance dialogue, or attack |
 | `Q` | Toggle the quest log |
 | `I` | Toggle the inventory |
 | `ESC` | Pause menu (save, equip, mute, quit) |
@@ -49,7 +51,17 @@ Touch devices get an on-screen joystick and action buttons automatically.
 
 ## Gameplay
 
-- **Explore** ten connected zones on a 3400 x 2400 map packed with hand-drawn
+### City campaign • v1.0
+
+Start at the amber beacon by spawn. Press P or tap **Phone**, choose **Jobs**, and copy the appeal key. Track the next objective and reopen Jobs within 115 pixels of the marker. GPS draws a straight line. Steer around buildings and gates. Use DMs for hints, Feed for dispatches, and City to find property, repairs and clothing.
+
+The Great Unban, Touch Grass, The Nitro Heist, Ratio Wars and Server Shutdown run alongside the original mystery. Your choices and timed street calls build Commons or Syndicate standing. The Commons covers repairs at +2 and the Syndicate discounts garage ownership at −2. The campaign has three outcomes at +3, −3 and in between. Read the result in Jobs and continue exploring.
+
+Leave police sight behind buildings or hide indoors to clear heat. Defeat costs up to 10 G for treatment or 25 G for arrest. Bank deposits are protected. The loft and garage pay 5 and 10 G per active minute. An owned loft doubles as a recovery point.
+
+### Original adventure
+
+- **Explore** connected zones on a 5600 x 4000 map packed with hand-drawn
   characters. NPCs and scenery are solid, and the minimap tracks your position
   in real time.
 - **Watch the cast move.** Every character is a procedurally drawn human with a
@@ -86,7 +98,7 @@ Touch devices get an on-screen joystick and action buttons automatically.
 
 ## Endings
 
-There are four endings. The two you are most likely to reach first are listed
+The original mystery has four endings. The two you are most likely to reach first are listed
 plainly; the other two are hidden behind specific choices.
 
 <details>
@@ -95,7 +107,7 @@ plainly; the other two are hidden behind specific choices.
 | Ending | How to reach it |
 | --- | --- |
 | A — The Game Lives | Collect all three update fragments and bring them to ESH. |
-| B — Glorious Death | Let your health drop to zero during the fight. |
+| B — Glorious Death | Choose Quit to Ending before resolving another ending. |
 | C — Kiwi Wins | Visit the Dev Room first, then agree to help Kiwi take over. |
 | D — Champy Was Arrow_Ghost | Read Kiwi's apology, then confront Champy about the alt account. |
 
@@ -105,7 +117,9 @@ plainly; the other two are hidden behind specific choices.
 
 ```
 src/
-  App.tsx        Game loop, UI overlays, and state wiring
+  App.tsx        Game shell and render loop
+  components/    Phone, maps, dialogue, pause and HUD
+  hooks/         Simulation clock and save snapshots
   audio.ts       Web Audio sound effects and per-zone ambience
   types.ts       Shared game types
   components/
@@ -137,6 +151,7 @@ src/
 | `npm run dev` | Start the Vite dev server |
 | `npm run build` | Type-check and build for production |
 | `npm run preview` | Serve the production build locally |
+| `npm test` | Run gameplay regression tests |
 | `npm run lint` | Run `tsc --noEmit` |
 | `npm run clean` | Remove the `dist` directory |
 
@@ -161,10 +176,10 @@ src/
 
 Ideas that would fit the current systems:
 
-- Sprite art in place of the procedural rectangles.
+- Additional street encounters.
 - Free-text NPC chat with a local model.
 - Boss variety and a second combat encounter.
-- A shot at online leaderboards for the speedrun challenge.
+- Local speedrun ghost replays.
 
 ## Contributing
 

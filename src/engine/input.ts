@@ -45,6 +45,7 @@ export class InputHandler {
     window.addEventListener('mousemove', () => this.setMode('keyboard'), { passive: true });
   }
 
+  clearActions(){this.pressed.clear(); this.touchAction=null;}
   getMode(): InputMode {
     return this.mode;
   }

@@ -238,6 +238,7 @@ export type CarKind = 'sedan' | 'hatch' | 'van' | 'taxi' | 'truck';
 
 /** A vehicle. Parked cars are solid scenery; ambient cars follow a route. */
 export interface Car extends Entity {
+  condition?: number;
   type: 'car';
   carKind: CarKind;
   /** Angle in radians, 0 = facing right (+x). */
@@ -342,6 +343,9 @@ export interface PoliceUnit extends Entity {
 }
 
 export interface WorldSave {
+  parked?: Car[];
+  lastSeen?: Vector2;
+  cooldown?: number;
   clock: number;
   npcPos: Record<string, Vector2>;
   openedChestIds: string[];
@@ -386,6 +390,10 @@ export interface Quest {
 }
 
 export interface GameState {
+  city?: import("./game/missions").City;
+  savedAt?: number;
+  interiorId?: string;
+  carId?: string;
   player: {
     name: string;
     characterType: string;

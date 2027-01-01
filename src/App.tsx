@@ -1,3 +1,14 @@
+import {HUD} from './components/HUD';
+import {drawCity} from './world/cityArt';
+import {PauseMenu} from './components/PauseMenu';
+import {DialogueBox} from './components/DialogueBox';
+import {Phone} from './components/Phone';
+import {markers} from './components/Minimap';
+import {newCity,report,distance} from './game/missions';
+import {crash} from './game/vehicles';
+import {recover} from './game/combat';
+import {useSaveGame} from './hooks/useSaveGame';
+import {useGameLoop} from './hooks/useGameLoop';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import type { CSSProperties } from 'react';
 import { Renderer } from './engine/renderer';
@@ -14,15 +25,15 @@ import { LOCATIONS, LOCATION_MINIMAP_COLORS } from './data/locations';
 import { DIALOGUE } from './data/characters';
 import { ITEMS, STARTING_ITEM } from './data/items';
 import { NPC as NpcType, DialogueNode, GameState, Vector2, Achievement, Interior, ShopEntry, Enemy, Car, SubstanceEffect, Appearance } from './types';
-import { StoryManager, QUEST_MARKERS } from './game/story';
-import { StateManager, SLOT_COUNT } from './game/state';
+import { StoryManager, QUEST_MARKERS, ACHIEVEMENTS } from './game/story';
+import { StateManager } from './game/state';
 import { WorldRuntime } from './game/world';
 import { INTERACTIVES } from './world/interactives';
 import { drawGore } from './world/enemies';
 import { BUILDING_LABELS } from './types';
 import { AudioManager } from './audio';
 import { SUBSTANCES, SUBSTANCE_ITEM } from './data/substances';
-import { RADIO_STATIONS, applyLanguageFilter, GRAFFITI } from './data/humor';
+import { RADIO_STATIONS, GRAFFITI } from './data/humor';
 import { CharacterPreview } from './components/CharacterPreview';
 
 interface PlayableChar {
@@ -119,7 +130,7 @@ export default function App() {
   const [selectedCharId, setSelectedCharId] = useState('penguin');
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [equippedItemId, setEquippedItemId] = useState<string>(STARTING_ITEM);
-  const [hudTick, setHudTick] = useState(0); // forces HUD refresh ~1/s
+
   const [combat, setCombat] = useState<{ active: boolean; hp: number; maxHp: number } | null>(null);
   const [speedrun, setSpeedrun] = useState<{ active: boolean; elapsed: number; best: number | null }>(
     { active: false, elapsed: 0, best: null }
@@ -215,6 +226,13 @@ export default function App() {
     lastZoneRef.current = '';
     const normalized = normalizeState(saved);
     worldRef.current.restore(normalized.worldSave);
+    playtimeRef.current=normalized.player.playtime;
+    const room=worldRef.current.interiors.get(normalized.interiorId??'');
+    activeInteriorRef.current=room??null;
+    setInsideName(room?.name??null);
+    const car=worldRef.current.cars.find(c=>c.id===normalized.carId);
+    activeCarRef.current=car??null;
+    setDrivingName(car?.name??null);
     setGameState(normalized);
     getAudio().blip();
   };
@@ -258,19 +276,19 @@ export default function App() {
     }
   }, [gameState, addToast, getAudio]);
 
-  // Playtime clock: commit accumulated time to state once per second.
-  useEffect(() => {
-    if (!gameState || ending) return;
-    const started = performance.now();
-    let last = started;
-    const interval = window.setInterval(() => {
-      const now = performance.now();
-      playtimeRef.current += now - last;
-      last = now;
-      setHudTick(t => t + 1);
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [gameState?.player.characterType, ending]);
+  const [phone,setPhone]=useState(false);
+  const city=gameState?.city??newCity();
+  const save=useSaveGame(gameState);
+  const {live,step}=useGameLoop(!!(phone||isPaused||ending||shop||currentDialogue),gameState,setGameState);
+  useEffect(()=>{
+    function key(e:KeyboardEvent){
+      if(!gameState||ending||shop||currentDialogue||isPaused||e.repeat)return;
+      if(e.key.toLowerCase()==='p'&&!activeInteriorRef.current)setPhone(v=>!v);
+      if(phone&&e.key==='Escape'){engineRef.current?.input.consumePressed('escape');setPhone(false)}
+    }
+    window.addEventListener('keydown',key);
+    return ()=>window.removeEventListener('keydown',key);
+  },[gameState,ending,shop,currentDialogue,isPaused,phone]);
 
   useEffect(() => {
     if (!gameState || !canvasRef.current) return;
@@ -395,7 +413,7 @@ export default function App() {
       });
       // Quest markers, one pulse per active quest.
       const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 350);
-      gameState.activeQuests.forEach(title => {
+      live.current!.activeQuests.forEach(title => {
         const mk = QUEST_MARKERS[title];
         if (!mk) return;
         const mx = mk.x * sx;
@@ -408,6 +426,11 @@ export default function App() {
         ctx.fillStyle = 'rgba(255,170,0,0.9)';
         ctx.fillRect(mx - 1, my - 1, 2, 2);
       });
+      const city=live.current?.city??newCity();
+      for(const {pos,color} of markers(city,[...getWorld().police,...getWorld().patrol])){
+        ctx.fillStyle=color;
+        ctx.fillRect(pos.x*sx-2,pos.y*sy-2,5,5);
+      }
       // Player marker
       ctx.fillStyle = '#00ffff';
       ctx.beginPath();
@@ -417,12 +440,13 @@ export default function App() {
       // Waypoint arrow toward the nearest active quest.
       let bestMk: any = null;
       let bestD = Infinity;
-      gameState.activeQuests.forEach(title => {
+      live.current!.activeQuests.forEach(title => {
         const mk = QUEST_MARKERS[title];
         if (!mk) return;
         const d = Math.hypot(mk.x - player.pos.x, mk.y - player.pos.y);
         if (d < bestD) { bestD = d; bestMk = mk; }
       });
+      if(city.pin)bestMk=city.pin;
       if (bestMk) {
         const px = player.pos.x * sx;
         const py = player.pos.y * sy;
@@ -446,26 +470,48 @@ export default function App() {
     let lastFrame = performance.now();
 
     const loop = () => {
+      animationFrameId=requestAnimationFrame(loop);
+      const gameState=live.current!;
+      const city=gameState.city??newCity();
       const now = performance.now();
       const dt = now - lastFrame;
       lastFrame = now;
       const world = getWorld();
       world.setViewport(renderer.canvas.width, renderer.canvas.height);
       const dtSec = Math.min(dt, 100) / 1000;
+      if(!step(dtSec)){
+        if(isPaused && input.consumePressed('escape'))setIsPaused(false);
+        input.clearActions();
+        return;
+      }
+      playtimeRef.current+=dtSec*1000;
+      const base=CHARACTERS.find(c=>c.id===gameState.player.characterType)?.appearance;
+      if(base)player.appearance={...base,shirt:city.style||base.shirt,hairStyle:city.hair?'mohawk':base.hairStyle};
       const exteriorNow = !activeInteriorRef.current;
       world.update(dtSec, exteriorNow ? { x: player.pos.x + player.size.x / 2, y: player.pos.y + player.size.y / 2 } : undefined);
       const driving = !!activeCarRef.current;
+      const touchAction=input.consumeAction();
       const shake = shakeRef.current;
       if (shake > 0) shakeRef.current = Math.max(0, shake - dt * 0.004);
 
+      if(gameState.player.hp<=0){
+        const busted=!!gameState.flags.busted;
+        if(activeCarRef.current)exitCar();
+        activeInteriorRef.current=null;setInsideName(null);
+        world.wanted={heat:0,cooldown:0,level:0};world.disengage();
+        player.pos={...(city.loft?{x:180,y:150}:PLAYER_START)};
+        setGameState(prev=>prev&&prev.player.hp<=0?recover(prev,player.pos,busted):prev);
+        addToast(busted?'Busted':'Hospital',busted?'Fine up to 25 G':'Treatment up to 10 G');
+        return;
+      }
       // Hostile contact damage (ignored mid-dodge, which is the counterplay).
       if (world.pendingDamage > 0 && exteriorNow && !player.dodging) {
-        const dmg = world.pendingDamage;
+        const dmg = world.pendingDamage; const busted=world.pendingPoliceHit;
         getAudio().hurt();
         setGameState(prev => {
           if (!prev) return null;
           const hp = Math.max(0, prev.player.hp - dmg);
-          if (hp <= 0) return { ...prev, player: { ...prev.player, hp: 0 }, flags: { ...prev.flags, game_ended: true } };
+          if (hp <= 0) return { ...prev, player: { ...prev.player, hp: 0 }, flags: { ...prev.flags, busted } };
           return { ...prev, player: { ...prev.player, hp } };
         });
       }
@@ -478,6 +524,7 @@ export default function App() {
         const events = world.crimeEvents.splice(0, world.crimeEvents.length);
         for (const ev of events) {
           if (getAudio) getAudio().hurt();
+          setGameState(g=>g?{...g,city:report(g.city??newCity(),'Bulletin • '+ev+' reported near '+g.currentLocation)}:g);
           const label = ev.replace(/_/g, ' ');
           if (wantedRef.current < world.wanted.level) {
             addToast(`Wanted ★${world.wanted.level}`, `You committed: ${label}.`);
@@ -541,7 +588,7 @@ export default function App() {
         const occPos = { x: interior.width / 2, y: interior.height * 0.45 };
 
         if (!inDialogue && !paused) {
-          if (dt > 0) playtimeRef.current += dt;
+
           const movement = input.getMovement();
           const roomSolids = interior.furnitures.map(f => ({ pos: { x: f.x, y: f.y }, size: { x: f.w, y: f.h } }));
           player.update(movement, roomSolids);
@@ -556,8 +603,8 @@ export default function App() {
           if (movement.x !== 0 || movement.y !== 0) {
             if (Math.random() < 0.08) getAudio().step();
           }
-          if (input.consumePressed('q') || input.consumeAction() === 'quests') setShowQuestLog(v => !v);
-          if (input.consumePressed('i') || input.consumeAction() === 'inventory') setShowInventory(v => !v);
+          if (input.consumePressed('q') || touchAction === 'quests') setShowQuestLog(v => !v);
+          if (input.consumePressed('i') || touchAction === 'inventory') setShowInventory(v => !v);
           if (input.consumePressed('escape')) setIsPaused(true);
         }
 
@@ -568,7 +615,7 @@ export default function App() {
         else if (occNear) prompt = `Press E to talk to ${occupant!.name}`;
         if (!inDialogue && !paused) setInteractPrompt(prompt);
 
-        const act = !inDialogue && !paused ? (input.consumePressed('e') || input.consumeAction() === 'interact') : false;
+        const act = !inDialogue && !paused ? (input.consumePressed('e') || touchAction === 'interact') : false;
         if (act) {
           if (onExitMat) exitInterior();
           else if (occNear) applyInteract({ ...(occupant as NpcType), pos: occPos });
@@ -589,10 +636,10 @@ export default function App() {
         const car = activeCarRef.current!;
         const movement = (!inDialogue && !paused) ? input.getMovement() : { x: 0, y: 0 };
         if (!inDialogue && !paused) {
-          if (dt > 0) playtimeRef.current += dt;
 
-          const throttle = movement.x;          // forward / reverse
-          const steer = movement.y;             // left / right
+
+          const throttle = car.condition===0?0:-movement.y;          // forward / reverse
+          const steer = movement.x;             // left / right
           const speed = carVelRef.current;
           carVelRef.current += throttle * 240 * dtSec - speed * 1.4 * dtSec;
           carVelRef.current = Math.max(-120, Math.min(240, carVelRef.current));
@@ -604,7 +651,7 @@ export default function App() {
           const vy = Math.sin(car.angle) * carVelRef.current * dtSec;
 
           // Buildings, live NPCs and closed gates stop the car hard.
-          const blockers = [...BUILDINGS, ...world.visibleNpcs(), ...world.exteriorSolids()];
+          const blockers = [...BUILDINGS, ...world.visibleNpcs(), ...world.exteriorSolids(),...world.cars.filter(c=>c!==car)];
           let hit = false;
           if (!CollisionSystem.checkCollision({ x: car.pos.x + vx, y: car.pos.y }, car.size, blockers)) car.pos.x += vx;
           else hit = true;
@@ -612,7 +659,8 @@ export default function App() {
           else hit = true;
           if (hit && Math.abs(carVelRef.current) > 40) {
             shakeRef.current = Math.min(1, Math.abs(carVelRef.current) / 240);
-            carVelRef.current *= -0.25;
+            carVelRef.current=crash(car,carVelRef.current);
+            if(!car.condition)addToast('Breakdown','Phone → City → Mobile repair');
             getAudio().hurt();
           }
           car.pos = {
@@ -642,10 +690,11 @@ export default function App() {
           }
 
           camera.update(player.pos);
-          if (input.consumePressed('e') || input.consumeAction() === 'interact' || input.consumePressed('escape')) exitCar();
+          if (input.consumePressed('e') || touchAction === 'interact') exitCar();
+          if(input.consumePressed('escape'))setIsPaused(true);
         }
-        // Recover from a destroyed car.
-        if (gameState.player.hp <= 0 && activeCarRef.current) exitCar();
+
+
 
         setInteractPrompt(driving ? 'WASD to drive · E to exit' : null);
 
@@ -656,12 +705,17 @@ export default function App() {
         renderer.drawWorld(LOCATIONS, camera, { gates: world.gates, daylight: world.daylight });
         for (const g of world.gore) drawGore(renderer.ctx, g);
         drawSkids(renderer.ctx);
+        drawCity(renderer,camera,city,player.pos,now);
         WORLD_OBJECTS.forEach(obj => renderer.drawEntity(obj, camera, undefined, dt));
         for (const npc of world.visibleNpcs()) renderer.drawEntity(npc, camera, undefined, dt);
         for (const c of world.cars) if (c !== car) renderer.drawCar(c, camera, now / 1000);
         for (const e of world.enemies) renderer.drawEnemy(e, camera, now / 1000);
-        for (const p of world.police) renderer.drawEnemy(p, camera, now / 1000);
+        for (const p of [...world.police,...world.patrol]) renderer.drawEnemy(p, camera, now / 1000);
         renderer.drawCar(car, camera, now / 1000);
+        if(city.stage===3 && !driving){
+          const jay={...player,id:'jay',name:'Jay',pos:{x:player.pos.x-34,y:player.pos.y+10},color:'#fb3',appearance:undefined};
+          renderer.drawEntity(jay,camera,undefined,dt);
+        }
         renderer.drawEntity(player, camera, undefined, dt);
         drawDust(renderer.ctx);
         renderer.drawWorldLights(camera);
@@ -669,7 +723,7 @@ export default function App() {
       } else {
         // ---- Walking the exterior world ------------------------------------
         if (!inDialogue && !paused) {
-          if (dt > 0) playtimeRef.current += dt;
+
           const movement = input.getMovement();
           // Intoxicants alter movement speed and steadiness.
           const subSpec = substanceRef.current ? SUBSTANCES[substanceRef.current.kind] : null;
@@ -687,8 +741,8 @@ export default function App() {
           if (movement.x !== 0 || movement.y !== 0) {
             if (Math.random() < 0.08) getAudio().step();
           }
-          if (input.consumePressed('q') || input.consumeAction() === 'quests') setShowQuestLog(v => !v);
-          if (input.consumePressed('i') || input.consumeAction() === 'inventory') setShowInventory(v => !v);
+          if (input.consumePressed('q') || touchAction === 'quests') setShowQuestLog(v => !v);
+          if (input.consumePressed('i') || touchAction === 'inventory') setShowInventory(v => !v);
           if (input.consumePressed('escape')) setIsPaused(true);
         }
 
@@ -711,7 +765,7 @@ export default function App() {
         const door = world.doorAt(player.pos, player.size, 46);
         // Parked car the player can commandeer.
         const carNear = !nearest ? world.drivableCarAt(player.pos, player.size, 70) : null;
-        const wantInteract = input.consumePressed('e') || input.consumeAction() === 'interact';
+        const wantInteract = input.consumePressed('e') || touchAction === 'interact';
 
         if (nearest) {
           const label = nearest.type === 'building'
@@ -777,7 +831,7 @@ export default function App() {
               if (!prev) return null;
               const hp = Math.max(0, prev.player.hp - 8);
               if (hp <= 0) {
-                return { ...prev, player: { ...prev.player, hp: 0 }, flags: { ...prev.flags, game_ended: true } };
+                return { ...prev, player: { ...prev.player, hp: 0 }, flags: { ...prev.flags, busted:false } };
               }
               return { ...prev, player: { ...prev.player, hp } };
             });
@@ -789,8 +843,9 @@ export default function App() {
         if (locId) {
           const loc: any = Object.values(LOCATIONS).find((l: any) => l.id === locId);
           if (loc && loc.name !== currentArea) setCurrentArea(loc.name);
-          if (locId !== lastZoneRef.current) {
+          if (locId !== lastZoneRef.current && !activeInteriorRef.current) {
             lastZoneRef.current = locId;
+            setGameState(g=>g?{...g,currentLocation:locId}:g);
             getAudio().setZone(locId);
             if (locId === 'dev_room') {
               setGameState(prev => prev ? ({ ...prev, flags: { ...prev.flags, visited_dev_room: true }, currentLocation: 'dev_room' }) : null);
@@ -798,13 +853,8 @@ export default function App() {
             if (locId === 'dead_zone') {
               setGameState(prev => prev ? ({ ...prev, flags: { ...prev.flags, visited_dead_zone: true }, currentLocation: 'dead_zone' }) : null);
             }
-            autosave(player.pos);
+            autosave();
           }
-        }
-
-        if (now - lastAutosaveRef.current > 30000) {
-          lastAutosaveRef.current = now;
-          autosave(player.pos);
         }
 
         // Record that the player has seen nightfall.
@@ -824,6 +874,7 @@ export default function App() {
         renderer.drawWorld(LOCATIONS, camera, { gates: world.gates, daylight: world.daylight });
         for (const g of world.gore) drawGore(renderer.ctx, g);
         drawSkids(renderer.ctx);
+        drawCity(renderer,camera,city,player.pos,now);
         WORLD_OBJECTS.forEach(obj => renderer.drawEntity(obj, camera, undefined, dt));
         for (const npc of world.visibleNpcs()) {
           const isBoss = npc.id === 'arrow_ghost';
@@ -831,7 +882,11 @@ export default function App() {
         }
         for (const c of world.cars) renderer.drawCar(c, camera, now / 1000);
         for (const e of world.enemies) renderer.drawEnemy(e, camera, now / 1000);
-        for (const p of world.police) renderer.drawEnemy(p, camera, now / 1000);
+        for (const p of [...world.police,...world.patrol]) renderer.drawEnemy(p, camera, now / 1000);
+        if(city.stage===3 && !driving){
+          const jay={...player,id:'jay',name:'Jay',pos:{x:player.pos.x-34,y:player.pos.y+10},color:'#fb3',appearance:undefined};
+          renderer.drawEntity(jay,camera,undefined,dt);
+        }
         renderer.drawEntity(player, camera, undefined, dt);
         drawDust(renderer.ctx);
         renderer.drawWorldLights(camera);
@@ -852,13 +907,17 @@ export default function App() {
 
       // Speedrun lap timing.
       if (speedrunStartRef.current !== null) {
-        const elapsed = now - speedrunStartRef.current;
+        const elapsed = playtimeRef.current - speedrunStartRef.current;
         setSpeedrun(prev => (prev.active ? { ...prev, elapsed } : prev));
       }
 
+      if(now-lastAutosaveRef.current>30000){
+        lastAutosaveRef.current=now;
+        autosave();
+      }
       drawMinimap(camera);
 
-      animationFrameId = requestAnimationFrame(loop);
+
     };
 
     function atRoomExit(room: Interior): boolean {
@@ -959,17 +1018,8 @@ export default function App() {
     }
 
     /** Saves without disturbing React state. */
-    function autosave(pos: Vector2) {
-      setGameState(prev => {
-        if (!prev) return prev;
-        const snapshot: GameState = {
-          ...prev,
-          player: { ...prev.player, pos, playtime: playtimeRef.current },
-          worldSave: getWorld().save(),
-        };
-        StateManager.autosave(snapshot);
-        return prev;
-      });
+    function autosave(){
+      save(player,getWorld(),playtimeRef.current,activeInteriorRef.current,activeCarRef.current);
     }
 
     function strikeBoss() {
@@ -1003,7 +1053,8 @@ export default function App() {
         const npc = obj;
         const dialogue = DIALOGUE[npc.dialogueId];
         if (dialogue) {
-          setCurrentDialogue(dialogue[0]);
+          const rep=live.current?.city?.rep??0;
+          setCurrentDialogue({...dialogue[0],text:(rep>0?'Commons has your back. ':rep<0?'Syndicate sent you? Keep it quiet. ':'')+dialogue[0].text});
           setDialogueSpeaker(npc.name);
           if (npc.id === 'sam') {
             setGameState(prev => prev ? ({ ...prev, flags: { ...prev.flags, talked_to_sam: true } }) : null);
@@ -1054,12 +1105,12 @@ export default function App() {
 
         // Speedrun timer objects.
         if (worldObj.id === 'speedrun_timer_1') {
-          speedrunStartRef.current = performance.now();
+          speedrunStartRef.current = playtimeRef.current;
           setSpeedrun(prev2 => ({ ...prev2, active: true, elapsed: 0 }));
           addToast('Lap started', 'Run to the second timer in the Speedrun Track to finish.');
         }
         if (worldObj.id === 'speedrun_timer_2' && speedrunStartRef.current !== null) {
-          const elapsed = performance.now() - speedrunStartRef.current;
+          const elapsed = playtimeRef.current - speedrunStartRef.current;
           speedrunStartRef.current = null;
           flags.completed_speedrun = true;
           setSpeedrun(prev2 => ({ ...prev2, active: false, elapsed, best: prev2.best === null ? elapsed : Math.min(prev2.best, elapsed) }));
@@ -1188,7 +1239,7 @@ export default function App() {
       window.removeEventListener('resize', onResize);
       unsubscribeMode();
     };
-  }, [gameState?.player.characterType, isPaused, ending, equippedItemId, combat?.hp]);
+  }, [gameState?.player.characterType, isPaused, ending, equippedItemId, combat?.hp, radioOn, radioIdx]);
 
   const handleDialogueOption = (nextNodeId: string) => {
     const dialogueSet = DIALOGUE[
@@ -1346,15 +1397,9 @@ export default function App() {
   const manualSave = (slot: number) => {
     if (!gameState) return;
     const engine = engineRef.current;
-    const snapshot: GameState = {
-      ...gameState,
-      player: {
-        ...gameState.player,
-        pos: engine ? engine.player.pos : gameState.player.pos,
-        playtime: playtimeRef.current,
-      },
-    };
-    StateManager.saveSlot(slot, snapshot);
+    if(!engine)return;
+    try{save(engine.player,getWorld(),playtimeRef.current,activeInteriorRef.current,activeCarRef.current,slot)}
+    catch{addToast('Save failed','Check browser storage space.');return}
     setSaveSlots(StateManager.slots());
     addToast('Game Saved', `Saved to slot ${slot + 1}.`);
     getAudio().blip();
@@ -1385,10 +1430,11 @@ export default function App() {
         <h2 className="text-2xl text-neon-cyan">{ending.title}</h2>
         <p className="text-gray-400 max-w-lg text-center">{ending.description}</p>
         <div className="ending-stats">
+          {city.finale&&<p>{city.finale}</p>}
           <div>Character: {stats.player.name}</div>
           <div>Playtime: {mins}m {secs}s</div>
           <div>Fragments: {stats.flags.fragments_collected || 0}/3</div>
-          <div>Achievements: {stats.unlockedAchievements.length}/11</div>
+          <div>Achievements: {stats.unlockedAchievements.length}/{ACHIEVEMENTS.length}</div>
           <div>Quests completed: {stats.completedQuests.length}</div>
         </div>
         <button
@@ -1432,7 +1478,7 @@ export default function App() {
       <div className="menu-screen">
         <div className="menu-header">
           <h1 className="menu-title">Narrow Arrow</h1>
-          <p className="menu-tagline">The Game · an open-world crime sandbox in the Narrow Arrow universe</p>
+          <p className="menu-tagline">v1.0 · an open-world crime sandbox in the Narrow Arrow universe</p>
         </div>
 
         <div className="menu-body">
@@ -1483,7 +1529,7 @@ export default function App() {
                   disabled={!slot.state}
                   onClick={() => slot.state && loadState(slot.state)}
                 >
-                  Slot {slot.index + 1}: {slot.label}
+                  Slot {slot.index + 1}: {slot.label} {slot.savedAt?new Date(slot.savedAt).toLocaleString():""}
                 </button>
               ))}
             </div>
@@ -1503,6 +1549,15 @@ export default function App() {
     <div className={`game-shell mode-${mode}`}>
       <canvas ref={canvasRef} className="game-canvas" />
 
+      {!insideName&&!isPaused&&!shop&&!currentDialogue&&<button className="phoneKey" onClick={()=>setPhone(true)}>P · Phone {city.pin&&engineRef.current?' / '+Math.round(distance(city.pin,engineRef.current.player.pos))+' px':''}
+        {activeCarRef.current&&' / Car '+(activeCarRef.current.condition??100)+'%'}
+        {wantedLevel>0&&(getWorld().policeVisible(engineRef.current!.player.pos)?' / Pursuit':' / Searching')}
+      </button>}
+      {phone&&engineRef.current&&<Phone city={city} gold={gameState.player.gold} world={getWorld()} car={activeCarRef.current} pos={engineRef.current.player.pos}
+        close={()=>setPhone(false)} change={(next,cost=0,heal=false)=>{
+          if(next.finale&&!city.finale)getAudio().achievement();
+          setGameState(g=>g?{...g,city:next,player:{...g.player,gold:g.player.gold-cost,hp:heal?g.player.maxHp:g.player.hp}}:g);
+        }}/>}
       <div className="mini-map-label text-neon-cyan">
         {insideName ? `${currentArea} · ${insideName}` : currentArea}
         {drivingName ? ` · driving ${drivingName}` : ''}
@@ -1510,23 +1565,7 @@ export default function App() {
       </div>
       <canvas ref={minimapRef} className="minimap" width={180} height={130} />
 
-      <div className="hud-stats">
-        <div className="hud-title">Status</div>
-        <div className="hud-row">
-          <span>HP</span>
-          <span>{Math.round((gameState.player.hp / gameState.player.maxHp) * 100)}%</span>
-        </div>
-        <div className="hud-hp-bar">
-          <div style={{ width: `${(gameState.player.hp / gameState.player.maxHp) * 100}%` }} />
-        </div>
-        {equippedItemId && ITEMS[equippedItemId] && (
-          <div className="hud-row" style={{ marginTop: 4 }}>
-            <span style={{ color: '#8b96a3' }}>Weapon</span>
-            <span style={{ color: ITEMS[equippedItemId].color }}>{ITEMS[equippedItemId].name}</span>
-          </div>
-        )}
-      </div>
-
+      <HUD gameState={gameState} equippedItemId={equippedItemId}/>
       {combat && speedrun.active === false && gameState.flags.arrow_ghost_fight_started && (
         <div className="boss-bar">
           <div className="boss-label">arrow_ghost</div>
@@ -1563,65 +1602,11 @@ export default function App() {
       {radioOn && !insideName && RADIO_STATIONS[radioIdx % RADIO_STATIONS.length] && (
         <div className="radio-ticker">
           <span className="radio-dial">{RADIO_STATIONS[radioIdx % RADIO_STATIONS.length].name}</span>
-          <span>{RADIO_STATIONS[radioIdx % RADIO_STATIONS.length].lines[radioLine % RADIO_STATIONS[radioIdx % RADIO_STATIONS.length].lines.length]}</span>
+          <span>{radioLine%2===0&&city.feed.some(l=>l.startsWith("Bulletin"))?city.feed.find(l=>l.startsWith("Bulletin")):RADIO_STATIONS[radioIdx % RADIO_STATIONS.length].lines[radioLine % RADIO_STATIONS[radioIdx % RADIO_STATIONS.length].lines.length]}</span>
         </div>
       )}
 
-      {currentDialogue && (
-        <div className="dialogue-box">
-          <canvas
-            className="portrait-canvas"
-            width={80}
-            height={80}
-            ref={(el) => {
-              if (!el) return;
-              const ctx = el.getContext('2d');
-              if (!ctx) return;
-              const speakerNpc = NPCS.find(n => n.name === dialogueSpeaker);
-              const speakerObj = WORLD_OBJECTS.find(o => o.name === dialogueSpeaker);
-              const entity = speakerNpc || speakerObj;
-              if (entity) {
-                const r = new Renderer(el);
-                r.drawPortrait(ctx, entity, 0, 0, 80);
-              } else {
-                ctx.fillStyle = '#333';
-                ctx.fillRect(0, 0, 80, 80);
-                ctx.fillStyle = '#fff';
-                ctx.font = '40px Inter';
-                ctx.textAlign = 'center';
-                ctx.fillText('?', 40, 55);
-              }
-            }}
-          />
-          <div className="dialogue-content">
-            <div className="character-name text-neon-cyan">{dialogueSpeaker}</div>
-            <div className="dialogue-text">{applyLanguageFilter(currentDialogue.text, strongLanguage)}</div>
-            <div className="mt-4 flex gap-4 flex-wrap">
-              {currentDialogue.options ? (
-                currentDialogue.options
-                  .filter(opt => !opt.condition || opt.condition(gameState))
-                  .map((opt, i) => (
-                    <button
-                      key={i}
-                      className="dialogue-option"
-                      onClick={() => handleDialogueOption(opt.nextNodeId)}
-                    >
-                      {mode === 'keyboard' && <span className="option-key">{i + 1}</span>}
-                      {applyLanguageFilter(opt.text, strongLanguage)}
-                    </button>
-                  ))
-              ) : (
-                <button
-                  className="dialogue-option close"
-                  onClick={() => handleDialogueOption('')}
-                >
-                  Close
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <DialogueBox currentDialogue={currentDialogue} dialogueSpeaker={dialogueSpeaker} strongLanguage={strongLanguage} gameState={gameState} mode={mode} handleDialogueOption={handleDialogueOption} />
 
       {showQuestLog && (
         <div className="quest-log">
@@ -1745,47 +1730,7 @@ export default function App() {
         </div>
       )}
 
-      {isPaused && (
-        <div className="pause-overlay">
-          <h2 className="text-4xl font-bold text-neon-orange mb-6 uppercase tracking-widest">Paused</h2>
-          <button className="pause-button cyan" onClick={() => setIsPaused(false)}>Resume</button>
-          {[0, 1, 2].slice(0, SLOT_COUNT).map(slot => (
-            <button key={slot} className="pause-button gold" onClick={() => manualSave(slot)}>
-              Save to Slot {slot + 1}
-            </button>
-          ))}
-          <button className="pause-button purple" onClick={() => setShowInventory(v => !v)}>
-            Toggle Inventory
-          </button>
-          <button className="pause-button purple" onClick={() => { equipBestWeapon(); addToast('Equipped', 'Best weapon equipped.'); }}>
-            Equip Best Weapon
-          </button>
-          <button
-            className="pause-button grey"
-            onClick={() => { setGameState(prev => prev ? ({ ...prev, flags: { ...prev.flags, game_ended: true } }) : null); }}
-          >
-            Quit to Ending
-          </button>
-          <button
-            className="pause-button grey"
-            onClick={() => { const a = getAudio(); a.setMuted(true); addToast('Audio', 'Muted.'); }}
-          >
-            Mute Audio
-          </button>
-          <button
-            className="pause-button purple"
-            onClick={() => setStrongLanguage(v => !v)}
-          >
-            Strong Language: {strongLanguage ? 'On' : 'Bleeped'}
-          </button>
-          <button
-            className="pause-button purple"
-            onClick={() => setRadioOn(v => !v)}
-          >
-            Radio: {radioOn ? 'On' : 'Off'}
-          </button>
-        </div>
-      )}
+      <PauseMenu isPaused={isPaused} setIsPaused={setIsPaused} manualSave={manualSave} setShowInventory={setShowInventory} equipBestWeapon={equipBestWeapon} addToast={addToast} setGameState={setGameState} getAudio={getAudio} strongLanguage={strongLanguage} setStrongLanguage={setStrongLanguage} radioOn={radioOn} setRadioOn={setRadioOn} />
 
       {mode === 'keyboard' && (
         <div className="controls-hint">
@@ -1812,7 +1757,7 @@ export default function App() {
         </div>
       )}
 
-      <span className="hidden-tick" data-tick={hudTick} />
+
     </div>
   );
 }

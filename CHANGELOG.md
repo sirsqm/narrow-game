@@ -3,7 +3,14 @@
 All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.0.0]
+
+- Added the five-job city campaign, three outcomes, factions, street calls, cosmetics, property and banking.
+- Added phone navigation, dispatches, messages, reactive radio and police search with indoor escape.
+- Added vehicle condition, traffic collisions, smoke, repairs, fines and recovery.
+- Unified manual and automatic world saves, including rooms, vehicles and timestamps. Fixed pause and double-counted playtime.
+- Split out UI and gameplay modules. Added a lockfile, regression tests and continuous integration.
+
 
 ### Added
 

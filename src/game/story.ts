@@ -1,3 +1,4 @@
+import {jobs} from './missions';
 import { GameState, Quest, Achievement } from '../types';
 
 export const ACHIEVEMENTS: Achievement[] = [
@@ -136,6 +137,12 @@ export class StoryManager {
       if (idx !== -1) active.splice(idx, 1);
       if (!completed.includes(title)) completed.push(title);
     };
+
+    const stage=state.city?.stage??0;
+    for(let i=0;i<stage&&i<jobs.length;i++){
+      if(jobs[i][0]!==jobs[i+1]?.[0])complete(jobs[i][0]);
+    }
+    if(jobs[stage])add(jobs[stage][0]);
 
     if (state.flags.talked_to_sam) add('Investigate Meme Archives');
     if (state.flags.read_kiwi_apology) add('Talk to Kiwi about Poland');

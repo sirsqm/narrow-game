@@ -1,3 +1,4 @@
+import {sees} from './police';
 import { Building, Car, Door, Enemy, Gate, GoreDecal, Interior, NPC, PoliceUnit, TrafficRoute, Vector2, WeatherKind, WorldSave, WantedState } from '../types';
 import { NPCS } from '../data/npcs';
 import { BUILDINGS } from '../world/buildings';
@@ -20,8 +21,7 @@ const AGGRO_RANGE = 270;
 const LEASH_RANGE = 520;
 /** Heat threshold for each successive wanted star. */
 const STAR_HEAT = [0.12, 0.3, 0.5, 0.7, 0.88];
-/** Police further than this from the player are despawned. */
-const POLICE_DESPAWN_RANGE = 2600;
+
 
 interface LiveNpc extends NPC {
   /** Current waypoint index on the assigned route. */
@@ -195,7 +195,7 @@ export class WorldRuntime {
     const t = this.timeOfDay;
     // Night from ~72% through the day until just after it wraps.
     this.night = t > 0.72 || t < 0.04;
-    this.pendingDamage = 0;
+    this.pendingDamage = 0; this.pendingPoliceHit=false;
 
     for (const npc of this.npcs) {
       const target = this.night ? 0 : 1;
@@ -215,10 +215,21 @@ export class WorldRuntime {
     }
 
     this.stepTraffic(dtSec);
+    for(const unit of this.patrol){
+      const x=unit.home.x+Math.sin(this.clock*.4)*100;
+      const y=unit.home.y;
+      const dx=x-unit.pos.x,dy=y-unit.pos.y;
+      const scale=Math.min(1,dtSec*unit.speed*.5/(Math.hypot(dx,dy)||1));
+      const nx=unit.pos.x+dx*scale,ny=unit.pos.y+dy*scale;
+      if(nx>=0&&nx<5600-unit.size.x&&!this.insideBuilding(nx,ny,unit.size))unit.pos={x:nx,y:ny};
+    }
     if (playerPos) {
       this.stepEnemies(dtSec, playerPos);
       this.stepWanted(dtSec, playerPos);
       this.stepPolice(dtSec, playerPos);
+    } else {
+      this.stepWanted(dtSec);
+      if(!this.wanted.level)this.disengage();
     }
     this.weather.update(dtSec, this.viewport.x, this.viewport.y, this.daylight);
   }
@@ -230,16 +241,23 @@ export class WorldRuntime {
     this.crimeEvents.push(kind);
   }
 
-  private stepWanted(dtSec: number, playerPos: Vector2) {
+  // Off-duty pursuit units return to their beat without dealing contact damage.
+  patrol: PoliceUnit[] = [];
+  lastSeen?: Vector2;
+  disengage(){
+    if(this.police.length)this.patrol=this.police.splice(0,5);
+    this.lastSeen=undefined;
+    this.policeSpawnTimer=0;
+  }
+  private stepWanted(dtSec: number, playerPos?: Vector2) {
     if (this.wanted.cooldown > 0) this.wanted.cooldown -= dtSec;
     // Heat cools only once the player has been out of trouble for a moment.
     if (this.wanted.cooldown <= 0 && this.wanted.heat > 0) {
       this.wanted.heat = Math.max(0, this.wanted.heat - dtSec * 0.05);
     }
     // Police in contact keep the chase hot.
-    const seen = this.police.some(
-      (p) => Math.hypot(p.pos.x - playerPos.x, p.pos.y - playerPos.y) < 340
-    );
+    const seen = playerPos && this.wanted.level && this.policeVisible(playerPos);
+    if(playerPos && (seen || !this.lastSeen || this.wanted.cooldown>=5.9))this.lastSeen={...playerPos};
     if (seen) this.wanted.heat = Math.min(1, this.wanted.heat + dtSec * 0.06);
 
     let level = 0;
@@ -254,16 +272,16 @@ export class WorldRuntime {
       const target = this.wanted.level;
       if (this.policeSpawnTimer <= 0 && this.police.length < target) {
         this.policeSpawnTimer = 1.6;
-        this.spawnPolice(playerPos);
+        const nearby=this.patrol.findIndex(unit=>sees(unit.pos,playerPos));
+        if(nearby>=0)this.police.push(...this.patrol.splice(nearby,1));
+        else this.spawnPolice(this.lastSeen??playerPos);
       }
-    } else if (this.police.length === 0) {
-      this.policeSpawnTimer = 0;
-    }
+    } else {this.disengage();return}
 
     for (const p of this.police) {
       if (p.cooldown && p.cooldown > 0) p.cooldown -= dtSec;
-      const pcx = playerPos.x;
-      const pcy = playerPos.y;
+      const target=this.lastSeen??playerPos;
+      const pcx=target.x, pcy=target.y;
       const ecx = p.pos.x + p.size.x / 2;
       const ecy = p.pos.y + p.size.y / 2;
       const dx = pcx - ecx;
@@ -277,19 +295,13 @@ export class WorldRuntime {
         p.pos.y = ny;
       }
       // Baton contact damage, rate-limited.
-      if (d < 28 + p.size.x / 2 && (!p.cooldown || p.cooldown <= 0)) {
+      if (sees(p.pos,playerPos) && d < 28 + p.size.x / 2 && (!p.cooldown || p.cooldown <= 0)) {
         this.pendingDamage += p.damage;
         this.pendingPoliceHit = true;
         p.cooldown = 1.1;
       }
     }
 
-    // Despawn units that fall far behind once the heat is down.
-    if (this.wanted.level === 0) {
-      this.police = this.police.filter(
-        (p) => Math.hypot(p.pos.x - playerPos.x, p.pos.y - playerPos.y) < POLICE_DESPAWN_RANGE
-      );
-    }
   }
 
   private spawnPolice(playerPos: Vector2) {
@@ -298,6 +310,10 @@ export class WorldRuntime {
     const dist = 700 + Math.random() * 300;
     const x = Math.max(0, Math.min(5600 - POLICE_SPEC.size.x, playerPos.x + Math.cos(ang) * dist));
     const y = Math.max(0, Math.min(4000 - POLICE_SPEC.size.y, playerPos.y + Math.sin(ang) * dist));
+    if(this.insideBuilding(x,y,POLICE_SPEC.size)){
+      this.policeSpawnTimer=0;
+      return;
+    }
     this.police.push({
       id: `police_${this.nextPoliceId++}`,
       name: 'Police Cruiser',
@@ -324,7 +340,7 @@ export class WorldRuntime {
   /** True when any police unit can currently see the player. */
   policeVisible(playerPos: Vector2): boolean {
     return this.police.some(
-      (p) => Math.hypot(p.pos.x - playerPos.x, p.pos.y - playerPos.y) < 340
+      (p) => sees(p.pos,playerPos)
     );
   }
 
@@ -568,6 +584,8 @@ export class WorldRuntime {
     const npcPos: Record<string, Vector2> = {};
     for (const n of this.npcs) npcPos[n.id] = { ...n.pos };
     return {
+      parked:this.cars.filter(c=>!c.routeId).map(c=>({...c,pos:{...c.pos}})),
+      lastSeen:this.lastSeen,cooldown:this.wanted.cooldown,
       clock: this.clock,
       npcPos,
       openedChestIds: [...this.usedInteractives],
@@ -583,6 +601,9 @@ export class WorldRuntime {
   /** Applies a previously captured world save. */
   restore(s: WorldSave | undefined | null) {
     if (!s) return;
+    if(s.parked)this.cars=[...this.cars.filter(c=>c.routeId),...structuredClone(s.parked)];
+    this.lastSeen=s.lastSeen;
+    this.wanted.cooldown=s.cooldown??0;
     if (typeof s.clock === 'number') this.clock = s.clock;
     if (s.npcPos) {
       for (const n of this.npcs) {

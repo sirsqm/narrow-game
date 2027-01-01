@@ -15,7 +15,7 @@ export const SLOT_COUNT = 3;
 
 export class StateManager {
   static saveSlot(index: number, state: GameState) {
-    localStorage.setItem(SLOT_KEY(index), JSON.stringify(state));
+    localStorage.setItem(SLOT_KEY(index), JSON.stringify({ ...state, savedAt: Date.now() }));
   }
 
   static loadSlot(index: number): GameState | null {
@@ -34,7 +34,7 @@ export class StateManager {
 
   static autosave(state: GameState) {
     try {
-      localStorage.setItem(AUTO_KEY, JSON.stringify(state));
+      localStorage.setItem(AUTO_KEY, JSON.stringify({ ...state, savedAt: Date.now() }));
     } catch {
       // Ignore quota errors; autosave is best-effort.
     }
@@ -66,7 +66,7 @@ export class StateManager {
       slots.push({
         index: i,
         label: state ? `${state.player.name} · ${state.currentLocation}` : 'Empty',
-        savedAt: state ? Date.now() : 0,
+        savedAt: state?.savedAt ?? 0,
         state: state as GameState,
       });
     }

@@ -1054,3 +1054,27 @@ body {
   .mini-map-label { font-size: 12px; padding: 6px 10px; }
 }
 
+
+.phoneKey,.phone button {
+  background:#162937;
+  color:#e4faff;
+  border:1px solid #33586a;
+  border-radius:9px;
+  padding:9px 12px;
+  font:600 14px/1.35 system-ui;
+  cursor:pointer;
+}
+.phoneKey { position:absolute; left:14px; top:66px; z-index:75; max-width:46vw; color:#63fff0 }
+.phoneShade { position:fixed; inset:0; z-index:400; background:#02081296; display:grid; place-items:center; }
+.phone { width:min(420px,96vw); height:min(650px,95dvh); padding:16px; border:2px solid #41566c; border-radius:26px; background:#09121e; color:#e7f2ff; display:flex; flex-direction:column; font:16px/1.5 system-ui; box-shadow:0 12px 48px #000b }
+.phone header,.phone nav {display:flex; align-items:center; justify-content:space-between; gap:4px; padding-bottom:14px}
+.phone header b,.phone small {color:#58eadb;letter-spacing:.08em}
+.phone nav button {flex:1;padding:10px 0}
+.phone button:is(:hover,[aria-pressed=true]) {background:#65efdc;color:#081d27}
+.phone button:disabled {opacity:.45}
+.phone article {overflow:auto; padding:6px; touch-action:pan-y}
+.phone article button {width:100%;margin:5px 0;text-align:left}
+.phone h2 {font-size:23px;font-weight:750;margin:16px 0 6px}
+.phone p {margin:8px 0 14px;color:#b9cbda}
+.cityMap {width:100%;background:#10232c;cursor:crosshair}
+.pause-overlay {overflow:auto;justify-content:safe center}
